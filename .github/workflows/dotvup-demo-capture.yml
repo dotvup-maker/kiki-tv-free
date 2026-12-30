@@ -50,15 +50,17 @@ jobs:
       - name: Boot real Android emulator
         shell: bash
         run: |
-          test -c /dev/kvm || { echo "No KVM device available on runner"; exit 1; }
-          sudo chown "$(id -un)" /dev/kvm
+          ACCEL=off
+          if [ -c /dev/kvm ]; then sudo chown "$(id -un)" /dev/kvm; ACCEL=on; fi
+          echo "Acceleration: $ACCEL"
+          export PATH="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin:${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools:${ANDROID_HOME:-/usr/local/lib/android/sdk}/emulator:$PATH"
           command -v sdkmanager
           command -v adb
           sdkmanager --install 'platform-tools' 'emulator' 'system-images;android-33;google_apis;x86_64'
           echo no | avdmanager create avd --force --name dotvup-demo --package 'system-images;android-33;google_apis;x86_64' --device 'pixel_5'
-          nohup emulator -avd dotvup-demo -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 > /tmp/dotvup-emulator.log 2>&1 &
-          adb wait-for-device
-          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
+          nohup emulator -avd dotvup-demo -accel "$ACCEL" -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 > /tmp/dotvup-emulator.log 2>&1 &
+          timeout 180 adb wait-for-device
+          timeout 480 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
           adb shell input keyevent 82
           adb shell wm size 1080x1920
           adb shell wm density 360
