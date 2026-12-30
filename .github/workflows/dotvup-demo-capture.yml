@@ -1,0 +1,162 @@
+name: DOTVUP real Android playback capture
+on:
+  push:
+    branches: [dotvup-demo-capture]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - name: Fetch and verify published APK
+        shell: bash
+        run: |
+          mkdir -p capture media/live media/movie media/series
+          curl --fail --location --retry 2 -o kiki.apk 'https://github.com/dotvup-maker/kiki-tv-universal/releases/download/v2.15.2/KIKI_TV_Android_TV.apk'
+          echo 'ff0e361035c7ed347e866b17d08e5fde178d35914bfafef399c001402f02a9be  kiki.apk' | sha256sum -c -
+          unzip -p kiki.apk res/sW.webp > media/travel.webp
+          unzip -p kiki.apk res/r8.webp > media/nature.webp
+          unzip -p kiki.apk res/qz.webp > media/cinema.webp
+          unzip -p kiki.apk res/dG.png > media/logo.png
+      - name: Prepare local authorized example media
+        shell: bash
+        run: |
+          ffmpeg -hide_banner -loglevel error -y -i media/travel.webp -vf "scale=1920:-2,crop=1920:1080,zoompan=z='1+0.12*on/1199':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1200:s=1280x720:fps=30,drawtext=text='DOTVUP | Canal de demonstracao':fontcolor=white:fontsize=30:box=1:boxcolor=black@0.6:x=32:y=32" -t 40 -c:v libx264 -preset ultrafast -crf 20 -g 60 -pix_fmt yuv420p -movflags +faststart -an media/movie/viagem.mp4
+          ffmpeg -hide_banner -loglevel error -y -i media/movie/viagem.mp4 -c:v copy -hls_time 4 -hls_list_size 0 -hls_playlist_type vod media/live/demo.m3u8
+          cp media/movie/viagem.mp4 media/movie/natureza.mp4
+          cp media/movie/viagem.mp4 media/movie/cinema.mp4
+          cp media/movie/viagem.mp4 media/series/episodio1.mp4
+          cp media/movie/viagem.mp4 media/series/episodio2.mp4
+          cat > media/catalog.m3u <<'M3U'
+          #EXTM3U
+          #EXTINF:-1 tvg-logo="http://10.0.2.2:8765/logo.png" group-title="PT | Demonstracao",DOTVUP Canal Demo
+          http://10.0.2.2:8765/live/demo.m3u8
+          #EXTINF:-1 tvg-logo="http://10.0.2.2:8765/travel.webp" group-title="Filmes | Viagem",Viagem de demonstracao
+          http://10.0.2.2:8765/movie/viagem.mp4
+          #EXTINF:-1 tvg-logo="http://10.0.2.2:8765/nature.webp" group-title="Filmes | Documentario",Natureza de demonstracao
+          http://10.0.2.2:8765/movie/natureza.mp4
+          #EXTINF:-1 tvg-logo="http://10.0.2.2:8765/cinema.webp" group-title="Filmes | Cinema",Cinema de demonstracao
+          http://10.0.2.2:8765/movie/cinema.mp4
+          #EXTINF:-1 tvg-logo="http://10.0.2.2:8765/travel.webp" group-title="Series | Demonstracao",Viagem DOTVUP S01E01
+          http://10.0.2.2:8765/series/episodio1.mp4
+          #EXTINF:-1 tvg-logo="http://10.0.2.2:8765/travel.webp" group-title="Series | Demonstracao",Viagem DOTVUP S01E02
+          http://10.0.2.2:8765/series/episodio2.mp4
+          M3U
+          nohup python3 -m http.server 8765 --directory media > /tmp/dotvup-media.log 2>&1 &
+          sleep 1
+          curl --fail http://127.0.0.1:8765/catalog.m3u
+      - name: Boot real Android emulator
+        shell: bash
+        run: |
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sdkmanager --install 'platform-tools' 'emulator' 'system-images;android-33;google_apis;x86_64'
+          echo no | avdmanager create avd --force --name dotvup-demo --package 'system-images;android-33;google_apis;x86_64' --device 'pixel_5'
+          nohup emulator -avd dotvup-demo -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 > /tmp/dotvup-emulator.log 2>&1 &
+          adb wait-for-device
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
+          adb shell input keyevent 82
+          adb shell wm size 1080x1920
+          adb shell wm density 360
+          adb shell settings put system accelerometer_rotation 0
+          adb shell settings put system user_rotation 0
+          adb install -g kiki.apk
+          adb shell am start -W -n tv.kiki.player.universal/tv.kiki.player.MainActivity
+          sleep 6
+      - name: Import demo catalog and record actual interaction
+        shell: bash
+        run: |
+          cat > /tmp/capture_kiki.py <<'PY'
+          import os, re, time, subprocess, xml.etree.ElementTree as ET
+          from pathlib import Path
+          out=Path('capture'); pkg='tv.kiki.player.universal'
+          def adb(*args, timeout=25):
+              return subprocess.check_output(['adb',*args],timeout=timeout).decode(errors='replace')
+          def shot(name):
+              with open(out/(name+'.png'),'wb') as f:
+                  subprocess.run(['adb','exec-out','screencap','-p'],stdout=f,check=True,timeout=20)
+          def nodes():
+              for attempt in range(3):
+                  try:
+                      adb('shell','uiautomator','dump','/sdcard/dotvup-ui.xml',timeout=18)
+                      root=ET.fromstring(adb('shell','cat','/sdcard/dotvup-ui.xml'))
+                      return list(root.iter('node'))
+                  except Exception as e:
+                      print('UI retry',str(e),flush=True);time.sleep(1)
+              raise RuntimeError('No Android UI tree')
+          def center(node):
+              x1,y1,x2,y2=map(int,re.findall(r'\d+',node.attrib['bounds']))
+              return (x1+x2)//2,(y1+y2)//2
+          def tapnode(n):
+              x,y=center(n);adb('shell','input','tap',str(x),str(y));time.sleep(0.7)
+          def tap(match,exact=False,optional=False):
+              match=match.casefold()
+              for n in nodes():
+                  vals=[n.get('text','').casefold(),n.get('content-desc','').casefold()]
+                  if any((v==match if exact else match in v) for v in vals if v):
+                      tapnode(n);return True
+              if optional:return False
+              shot('missing-control');raise RuntimeError('Missing control '+match)
+          def key(code):adb('shell','input','keyevent',str(code));time.sleep(0.5)
+          def swipe(x1,y1,x2,y2,duration=700):adb('shell','input','swipe',str(x1),str(y1),str(x2),str(y2),str(duration));time.sleep(1)
+          def type_text(text):adb('shell','input','text',text.replace(' ','%s'))
+          def record(name,body):
+              remote='/sdcard/'+name+'.mp4'
+              p=subprocess.Popen(['adb','shell','screenrecord','--bit-rate','10000000','--time-limit','100',remote])
+              time.sleep(2)
+              try:body()
+              finally:
+                  time.sleep(1)
+                  try:
+                      ids=adb('shell','pidof','screenrecord').split()
+                      for pid in ids:
+                          if pid.isdigit():adb('shell','kill','-2',pid)
+                  except Exception:pass
+                  try:p.wait(timeout=12)
+                  except subprocess.TimeoutExpired:p.terminate()
+                  time.sleep(1)
+                  adb('pull',remote,str(out/(name+'.mp4')),timeout=90)
+          shot('01-start')
+          # Initial install must have an empty catalogue. Use the actual public UI.
+          tap('+ Source',exact=True)
+          tap('Ajouter une URL M3U')
+          fields=[n for n in nodes() if n.get('class')=='android.widget.EditText']
+          assert len(fields)>=2,'M3U dialog fields missing'
+          tapnode(fields[0]);type_text('DOTVUP Demo')
+          tapnode(fields[1]);type_text('http://10.0.2.2:8765/catalog.m3u')
+          key(4)
+          tap('Importer',exact=True)
+          time.sleep(8)
+          shot('02-import')
+          tap('OK',exact=True,optional=True)
+          time.sleep(3)
+          shot('03-home')
+          def home_scene():
+              time.sleep(5);swipe(860,430,200,430);time.sleep(4)
+              swipe(550,1430,550,700);time.sleep(4);swipe(550,700,550,1430);time.sleep(3)
+          record('01-home-navigation',home_scene)
+          def direct_scene():
+              tap('Direct',exact=True);time.sleep(4);shot('04-direct')
+              tap('DOTVUP Canal Demo');time.sleep(5)
+              tap('Écran',optional=True);time.sleep(12);shot('05-real-playback')
+          record('02-direct-playback',direct_scene)
+          key(4);time.sleep(3)
+          def films_scene():
+              tap('Films',exact=True);time.sleep(5);shot('06-films')
+              swipe(550,1460,550,740);time.sleep(5)
+          record('03-film-catalogue',films_scene)
+          def series_scene():
+              tap('Séries',exact=True);time.sleep(5);shot('07-series');swipe(550,1400,550,760);time.sleep(4)
+          record('04-series-catalogue',series_scene)
+          print('Recorded real Android app',flush=True)
+          PY
+          python3 /tmp/capture_kiki.py
+      - name: Preserve captured video and diagnostic frames
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotvup-android-real-capture
+          path: capture/
+          if-no-files-found: warn
+          retention-days: 1
