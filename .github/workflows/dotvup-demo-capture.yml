@@ -23,8 +23,8 @@ jobs:
       - name: Prepare local authorized example media
         shell: bash
         run: |
-          ffmpeg -hide_banner -loglevel error -y -i media/travel.webp -vf "scale=1920:-2,crop=1920:1080,zoompan=z='1+0.12*on/1199':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1200:s=1280x720:fps=30,drawtext=text='DOTVUP | Canal de demonstracao':fontcolor=white:fontsize=30:box=1:boxcolor=black@0.6:x=32:y=32" -t 40 -c:v libx264 -preset ultrafast -crf 20 -g 60 -pix_fmt yuv420p -movflags +faststart -an media/movie/viagem.mp4
-          ffmpeg -hide_banner -loglevel error -y -i media/movie/viagem.mp4 -c:v copy -hls_time 4 -hls_list_size 0 -hls_playlist_type vod media/live/demo.m3u8
+          unzip -p kiki.apk res/2A.mp4 > media/movie/viagem.mp4
+          cp media/movie/viagem.mp4 media/live/demo.mp4
           cp media/movie/viagem.mp4 media/movie/natureza.mp4
           cp media/movie/viagem.mp4 media/movie/cinema.mp4
           cp media/movie/viagem.mp4 media/series/episodio1.mp4
@@ -32,7 +32,7 @@ jobs:
           cat > media/catalog.m3u <<'M3U'
           #EXTM3U
           #EXTINF:-1 tvg-logo="http://10.0.2.2:8765/logo.png" group-title="PT | Demonstracao",DOTVUP Canal Demo
-          http://10.0.2.2:8765/live/demo.m3u8
+          http://10.0.2.2:8765/live/demo.mp4
           #EXTINF:-1 tvg-logo="http://10.0.2.2:8765/travel.webp" group-title="Filmes | Viagem",Viagem de demonstracao
           http://10.0.2.2:8765/movie/viagem.mp4
           #EXTINF:-1 tvg-logo="http://10.0.2.2:8765/nature.webp" group-title="Filmes | Documentario",Natureza de demonstracao
@@ -50,7 +50,10 @@ jobs:
       - name: Boot real Android emulator
         shell: bash
         run: |
-          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          test -c /dev/kvm || { echo "No KVM device available on runner"; exit 1; }
+          sudo chown "$(id -un)" /dev/kvm
+          command -v sdkmanager
+          command -v adb
           sdkmanager --install 'platform-tools' 'emulator' 'system-images;android-33;google_apis;x86_64'
           echo no | avdmanager create avd --force --name dotvup-demo --package 'system-images;android-33;google_apis;x86_64' --device 'pixel_5'
           nohup emulator -avd dotvup-demo -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 > /tmp/dotvup-emulator.log 2>&1 &
@@ -124,6 +127,7 @@ jobs:
           fields=[n for n in nodes() if n.get('class')=='android.widget.EditText']
           assert len(fields)>=2,'M3U dialog fields missing'
           tapnode(fields[0]);type_text('DOTVUP Demo')
+          fields=[n for n in nodes() if n.get('class')=='android.widget.EditText']
           tapnode(fields[1]);type_text('http://10.0.2.2:8765/catalog.m3u')
           key(4)
           tap('Importer',exact=True)
@@ -139,7 +143,7 @@ jobs:
           def direct_scene():
               tap('Direct',exact=True);time.sleep(4);shot('04-direct')
               tap('DOTVUP Canal Demo');time.sleep(5)
-              tap('Écran',optional=True);time.sleep(12);shot('05-real-playback')
+              tap('Écran',optional=True);time.sleep(4);shot('05-real-playback');time.sleep(4)
           record('02-direct-playback',direct_scene)
           key(4);time.sleep(3)
           def films_scene():
